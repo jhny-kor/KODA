@@ -130,7 +130,9 @@ fi
 
 grype_schema="$(basename -- "$grype_member" | sed -E 's/^vulnerability-db_v([0-9]+)\..*/\1/')"
 [[ "$grype_schema" =~ ^[0-9]+$ ]] || fail "cannot determine Grype DB schema."
-mkdir -p "$temp/grype"
+# SQLite needs temp space close to the multi-GB Grype DB during migration,
+# far beyond the 128 MiB /tmp tmpfs, so it spills to a host scratch dir.
+mkdir -p "$temp/grype" "$temp/grype-tmp"
 import_image="${KODA_GRYPE_IMPORT_IMAGE:-$(awk -F= '/^ARG KODA_GRYPE_IMAGE=/ {print substr($0, index($0, "=") + 1); exit}' "$tracker_repo/apps/api/Dockerfile")}"
 [[ -n "$import_image" ]] || fail "set KODA_GRYPE_IMPORT_IMAGE to the approved Grype importer image"
 docker run --rm --platform linux/amd64 --user "$(id -u):$(id -g)" \
@@ -138,7 +140,8 @@ docker run --rm --platform linux/amd64 --user "$(id -u):$(id -g)" \
   --tmpfs /tmp:rw,noexec,nosuid,size=128m --entrypoint /grype \
   --mount "type=bind,source=$grype_archive,target=/database.tar.zst,readonly" \
   --mount "type=bind,source=$temp/grype,target=/grype-cache" \
-  -e HOME=/tmp -e GRYPE_DB_CACHE_DIR=/grype-cache -e GRYPE_DB_AUTO_UPDATE=false \
+  --mount "type=bind,source=$temp/grype-tmp,target=/grype-tmp" \
+  -e HOME=/tmp -e TMPDIR=/grype-tmp -e SQLITE_TMPDIR=/grype-tmp -e GRYPE_DB_CACHE_DIR=/grype-cache -e GRYPE_DB_AUTO_UPDATE=false \
   -e GRYPE_DB_VALIDATE_AGE=false -e GRYPE_CHECK_FOR_APP_UPDATE=false \
   -e GRYPE_EXTERNAL_SOURCES_ENABLE=false \
   "$import_image" db import /database.tar.zst
