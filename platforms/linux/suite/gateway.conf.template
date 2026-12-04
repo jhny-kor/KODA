@@ -2,6 +2,17 @@ server {
     listen 8080;
     server_name ${GATEWAY_SERVER_NAME};
     client_max_body_size 501m;
+    # Relative Location headers keep the public HTTPS origin behind a TLS
+    # proxy; absolute ones would point browsers at this internal port.
+    absolute_redirect off;
+    # Compress text responses (JSON, JS, CSS). Responses under 1 KiB, such as
+    # session and auth replies, stay uncompressed.
+    gzip on;
+    gzip_comp_level 5;
+    gzip_min_length 1024;
+    gzip_proxied any;
+    gzip_vary on;
+    gzip_types application/json application/javascript text/css image/svg+xml text/plain;
     error_page 400 401 402 403 404 405 406 413 500 501 502 503 504 505 /__tracker_http_error.html;
 
     # The base Tracker Compose file mounts this signed release asset.

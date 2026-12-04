@@ -66,6 +66,8 @@ class LinuxSuiteContractTests(unittest.TestCase):
         self.assertNotIn('/dependency-track/static/config.json', self.launcher)
         self.assertIn('location ^~ /koda/', self.gateway)
         self.assertIn('location /api/', self.gateway)
+        self.assertIn('absolute_redirect off;', self.gateway)
+        self.assertIn('gzip on;', self.gateway)
         self.assertNotIn('location /dependency-track/', self.gateway)
         self.assertNotIn('location = /dependency-track/static/config.json', self.gateway)
         self.assertIn('add_header Cache-Control "no-store" always;', self.gateway)
