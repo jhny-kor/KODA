@@ -682,6 +682,13 @@ KODA_RBAC_CATALOG_VERSION=koda-rbac-v1
         self.assertIn('KODA_GATEWAY_PROOF="$gateway_proof"', self.launcher)
         self.assertIn('KODA_GATEWAY_PROOF=${KODA_GATEWAY_PROOF}', self.docker_wrapper)
 
+    def test_front_proxy_client_address_is_opt_in(self) -> None:
+        self.assertIn('set_real_ip_from ${GATEWAY_TRUSTED_PROXY};', self.gateway)
+        self.assertIn('real_ip_header X-Forwarded-For;', self.gateway)
+        self.assertNotIn('real_ip_recursive', self.gateway)
+        self.assertIn('GATEWAY_TRUSTED_PROXY: ${GATEWAY_TRUSTED_PROXY:-127.0.0.1}', self.compose)
+        self.assertIn('\nGATEWAY_TRUSTED_PROXY=\n', self.suite_env)
+
     def test_large_json_limit_reaches_dashboard_and_schedule_worker(self) -> None:
         self.assertIn('KODA_JSON_MAX_BYTES=524288000', self.suite_env)
         self.assertIn('KODA_JSON_MAX_BYTES="$json_max_bytes"', self.launcher)

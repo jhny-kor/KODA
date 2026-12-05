@@ -8,7 +8,7 @@ KODA와 KODA SBOM Tracker는 별도 저장소·배포물·데이터베이스로 
 
 Linux x86_64, Docker Engine, Compose v2, Python 3, Bash, sha256sum, flock이 필요합니다. 연결망 빌드 호스트에서 호환되는 KODA·Tracker 전달물과 취약점 데이터를 묶고, 전달물의 서명·manifest·체크섬을 검증합니다. 실제 비밀번호·키는 서버 전용 `.env`에 보관합니다.
 
-운영 TLS는 gateway 앞의 HTTPS 종료 지점에서 처리합니다. 외부 reverse proxy는 HTTPS 오리진과 호스트를 보존해야 합니다. 운영 모드에는 Secure Cookie를 사용하며 KODA 내부 포트 8765는 외부에 공개하지 않습니다.
+운영 TLS는 gateway 앞의 HTTPS 종료 지점에서 처리합니다. 외부 reverse proxy는 HTTPS 오리진과 호스트를 보존해야 합니다. `.env`의 `GATEWAY_TRUSTED_PROXY`에 그 프록시 주소(gateway 컨테이너에서 보이는 주소 또는 CIDR)를 지정하면 로그인·가입 횟수 제한이 실제 접속자 IP별로 적용됩니다. 지정하지 않으면 프록시 뒤의 모든 사용자가 한도를 함께 씁니다. 운영 모드에는 Secure Cookie를 사용하며 KODA 내부 포트 8765는 외부에 공개하지 않습니다.
 
 ## 설정과 설치
 
