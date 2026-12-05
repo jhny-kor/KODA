@@ -361,10 +361,19 @@ runtime_values() {
     [[ "$gateway_scheme" == https && "$tracker_secure_cookies" == true ]] \
       || fail "production requires HTTPS gateway scheme and secure Tracker cookies."
   fi
-  python3 - "$app_subnet" "$gateway_ip" <<'PY'
+  python3 - "$app_subnet" "$gateway_ip" "$(env_value "$env_file" GATEWAY_TRUSTED_PROXY "")" <<'PY'
 import ipaddress
 import sys
 
+# The value goes into the gateway's nginx config and decides whose
+# X-Forwarded-For is believed, so it must be exactly one narrow network.
+if sys.argv[3]:
+    try:
+        trusted_proxy = ipaddress.ip_network(sys.argv[3], strict=False)
+    except ValueError:
+        raise SystemExit("GATEWAY_TRUSTED_PROXY must be one IP address or CIDR")
+    if trusted_proxy.prefixlen == 0:
+        raise SystemExit("GATEWAY_TRUSTED_PROXY must name the front proxy, not every address")
 network = ipaddress.ip_network(sys.argv[1], strict=True)
 address = ipaddress.ip_address(sys.argv[2])
 if network.version != 4 or address.version != 4:

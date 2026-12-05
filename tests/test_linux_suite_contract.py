@@ -688,6 +688,18 @@ KODA_RBAC_CATALOG_VERSION=koda-rbac-v1
         self.assertNotIn('real_ip_recursive', self.gateway)
         self.assertIn('GATEWAY_TRUSTED_PROXY: ${GATEWAY_TRUSTED_PROXY:-127.0.0.1}', self.compose)
         self.assertIn('\nGATEWAY_TRUSTED_PROXY=\n', self.suite_env)
+        self.assertIn('"$(env_value "$env_file" GATEWAY_TRUSTED_PROXY "")"', self.launcher)
+        self.assertIn('GATEWAY_TRUSTED_PROXY must be one IP address or CIDR', self.launcher)
+
+    def test_public_koda_locations_drop_client_trust_headers(self) -> None:
+        for location in ('= /koda/login', '^~ /koda/assets/', '= /koda/live', '= /koda/ready'):
+            block = self.gateway.split(f'location {location} {{', 1)[1].split('\n    }\n', 1)[0]
+            for header in ('Authorization', 'X-KODA-Identity-ID', 'X-KODA-Identity-Expires', 'X-KODA-Identity-Display'):
+                self.assertIn(f'proxy_set_header {header} "";', block, location)
+            if location != '= /koda/ready':
+                self.assertIn('proxy_set_header X-KODA-Gateway-Proof "";', block, location)
+            if location.startswith('='):
+                self.assertIn(f'proxy_pass http://${{KODA_PORTAL_UPSTREAM}}{location[2:]};', block)
 
     def test_large_json_limit_reaches_dashboard_and_schedule_worker(self) -> None:
         self.assertIn('KODA_JSON_MAX_BYTES=524288000', self.suite_env)

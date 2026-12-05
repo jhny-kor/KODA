@@ -54,19 +54,38 @@ server {
     }
 
     # The login page is public; credentials are posted directly to Tracker.
+    # Public KODA locations never forward a client's proof, identity or
+    # bearer token, and exact-match ones pin the upstream path.
     location = /koda/login {
-        proxy_pass http://${KODA_PORTAL_UPSTREAM};
+        proxy_pass http://${KODA_PORTAL_UPSTREAM}/koda/login;
         proxy_set_header Host $host;
         proxy_set_header X-Forwarded-Proto $scheme;
         proxy_set_header X-Forwarded-Prefix /koda;
+        proxy_set_header Authorization "";
+        proxy_set_header X-KODA-Identity-ID "";
+        proxy_set_header X-KODA-Identity-Expires "";
+        proxy_set_header X-KODA-Identity-Display "";
+        proxy_set_header X-KODA-Gateway-Proof "";
     }
     location ^~ /koda/assets/ {
         proxy_pass http://${KODA_PORTAL_UPSTREAM};
         proxy_set_header Host $host;
         proxy_set_header X-Forwarded-Proto $scheme;
         proxy_set_header X-Forwarded-Prefix /koda;
+        proxy_set_header Authorization "";
+        proxy_set_header X-KODA-Identity-ID "";
+        proxy_set_header X-KODA-Identity-Expires "";
+        proxy_set_header X-KODA-Identity-Display "";
+        proxy_set_header X-KODA-Gateway-Proof "";
     }
-    location = /koda/live { proxy_pass http://${KODA_PORTAL_UPSTREAM}; }
+    location = /koda/live {
+        proxy_pass http://${KODA_PORTAL_UPSTREAM}/koda/live;
+        proxy_set_header Authorization "";
+        proxy_set_header X-KODA-Identity-ID "";
+        proxy_set_header X-KODA-Identity-Expires "";
+        proxy_set_header X-KODA-Identity-Display "";
+        proxy_set_header X-KODA-Gateway-Proof "";
+    }
     location = /_tracker_health {
         internal;
         proxy_pass http://${PORTAL_API_UPSTREAM}/health;
@@ -80,6 +99,7 @@ server {
         auth_request /_tracker_health;
         error_page 500 502 503 504 = @koda_auth_unavailable;
         proxy_pass http://${KODA_PORTAL_UPSTREAM}/koda/ready;
+        proxy_set_header Authorization "";
         proxy_set_header X-KODA-Identity-ID "";
         proxy_set_header X-KODA-Identity-Expires "";
         proxy_set_header X-KODA-Identity-Display "";
