@@ -76,6 +76,8 @@ class GatewayHotfixTests(unittest.TestCase):
         self.assertTrue(hotfix.other_proof_locations(new))
         self.assertTrue(hotfix.other_proof_locations(new.replace("        proxy_pass http://koda:8765;\n        proxy_set", "        proxy_pass http://koda:8765; proxy_set")))
         self.assertEqual(hotfix.harden_config(new)[0], new)
+        for hidden in ('proxy_set_header "X-KODA-Gateway-Proof" $proof;', 'add_header X-Note "a#b"; proxy_set_header X-KODA-Gateway-Proof $proof;'):
+            self.assertTrue(hotfix.other_proof_locations("server {\n    location /x/ {\n        " + hidden + "\n    }\n}\n"), hidden)
 
     def test_unrecognised_gateways_are_refused(self) -> None:
         with self.assertRaises(ValueError):
@@ -98,6 +100,8 @@ class GatewayHotfixTests(unittest.TestCase):
             "request uri appended": (ready, ready.replace("};", "}$request_uri;", 1)),
             "unix socket upstream": (ready, ready.replace("http://${KODA_PORTAL_UPSTREAM}", "http://unix:/run/koda.sock:", 1)),
             "second proxy_pass in an if": (ready, "        if ($arg_debug) { proxy_pass http://debug:1; }\n" + ready),
+            "quoted header name": (assets, assets + '\n        proxy_set_header "X-KODA-Gateway-Proof" ${KODA_GATEWAY_PROOF};'),
+            "setter behind a # in a quoted value": (assets, assets + '\n        add_header X-Note "a#b"; ' + forward),
         }
         for name, (old, new) in variants.items():
             self.assertEqual(installed.count(old), 1, name)

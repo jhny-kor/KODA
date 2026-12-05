@@ -30,8 +30,8 @@ READY = "= /koda/ready"
 # Public location -> the path it always sends upstream (None keeps the request path).
 PUBLIC = {"= /koda/login": "/koda/login", "^~ /koda/assets/": None, "= /koda/live": "/koda/live", READY: "/koda/ready"}
 AUTHENTICATED = ("^~ /koda/api/", "^~ /koda/")
-# Normalises to /koda/ready inside nginx; a vulnerable gateway forwards it as written.
 UPSTREAM = r"https?://(?:\$\{[A-Z0-9_]+\}|[A-Za-z0-9._-]+(?::\d+)?)"
+# Normalises to /koda/ready inside nginx; a vulnerable gateway forwards it as written.
 TRICK = "/koda/api/v1/me;%2F..%2F..%2F..%2F..%2Fkoda%2Fready"
 # Renders the template the way the nginx image does at start and tests it,
 # without touching the configuration the running gateway uses.
@@ -117,11 +117,13 @@ def uncommented(text):
 def verify_block(block, selector, pinned, cleared):
     """Refuse a result the line-by-line edit could have got wrong."""
     text = uncommented(block)
+    raw = block.lower()  # comments and quoted names included: whatever the parse below could miss
     setters = [(name.lower(), value.strip())
                for name, value in re.findall(r"proxy_set_header\s+(\S+)\s+([^;]*);", text, re.IGNORECASE)]
     plain = (re.search(r"(?:^|[;{}])\s*(?:rewrite|if|set|include)\b", text, re.MULTILINE) is None
              and len(re.findall(r"\bproxy_pass\b", text)) == 1
              and all([value for name, value in setters if name == header.lower()] == ['""'] for header in cleared)
+             and all(raw.count(header.lower()) == 1 for header in cleared)
              and sum(name == PROOF.lower() for name, _ in setters) <= 1
              and (not pinned or re.search(rf"proxy_pass\s+{UPSTREAM}{re.escape(pinned)}\s*;", text)))
     if not plain:
@@ -151,8 +153,9 @@ def other_proof_locations(config):
         except LookupError:
             continue
         config = config[:first] + config[last:]
+    # Comments are searched too: a "#" inside a quoted value must not hide a setter after it.
     return any(value.strip() not in ('""', "''")
-               for value in re.findall(rf"proxy_set_header\s+{PROOF}\s+([^;]*);", uncommented(config), re.IGNORECASE))
+               for value in re.findall(rf"{PROOF}[\"']?\s+([^;]*);", config, re.IGNORECASE))
 
 
 def gateway_container(prefix):
