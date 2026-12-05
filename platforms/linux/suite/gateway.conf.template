@@ -66,10 +66,16 @@ server {
         proxy_pass_request_body off;
         proxy_set_header Content-Length "";
     }
+    # This location is unauthenticated but carries the gateway proof.  nginx
+    # matches the normalised URI and, without a URI on proxy_pass, forwards the
+    # raw one, so the upstream path is pinned and client identity is dropped.
     location = /koda/ready {
         auth_request /_tracker_health;
         error_page 500 502 503 504 = @koda_auth_unavailable;
-        proxy_pass http://${KODA_PORTAL_UPSTREAM};
+        proxy_pass http://${KODA_PORTAL_UPSTREAM}/koda/ready;
+        proxy_set_header X-KODA-Identity-ID "";
+        proxy_set_header X-KODA-Identity-Expires "";
+        proxy_set_header X-KODA-Identity-Display "";
         proxy_set_header X-KODA-Gateway-Proof ${KODA_GATEWAY_PROOF};
     }
 

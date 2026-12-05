@@ -674,6 +674,10 @@ KODA_RBAC_CATALOG_VERSION=koda-rbac-v1
         self.assertIn('proxy_set_header X-KODA-Gateway-Proof "";', self.gateway)
         self.assertEqual(self.gateway.count('proxy_set_header X-KODA-Gateway-Proof ${KODA_GATEWAY_PROOF};'), 3)
         self.assertIn('location = /koda/ready {', self.gateway)
+        ready = self.gateway.split('location = /koda/ready {', 1)[1].split('\n    }\n', 1)[0]
+        self.assertIn('proxy_pass http://${KODA_PORTAL_UPSTREAM}/koda/ready;', ready)
+        for header in ('ID', 'Expires', 'Display'):
+            self.assertIn(f'proxy_set_header X-KODA-Identity-{header} "";', ready)
         self.assertIn('KODA_GATEWAY_PROOF: ${KODA_GATEWAY_PROOF:?', self.compose)
         self.assertIn('KODA_GATEWAY_PROOF="$gateway_proof"', self.launcher)
         self.assertIn('KODA_GATEWAY_PROOF=${KODA_GATEWAY_PROOF}', self.docker_wrapper)

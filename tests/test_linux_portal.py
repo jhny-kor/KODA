@@ -1206,6 +1206,15 @@ class LinuxPortalHttpTests(unittest.TestCase):
         self.assertEqual(self.request("/koda/ready", headers={"X-KODA-Gateway-Proof": "wrong"})[0], 503)
         self.assertEqual(self.request("/koda/ready", headers={"X-KODA-Gateway-Proof": TEST_GATEWAY_PROOF})[0], 200)
 
+    def test_path_parameters_do_not_change_the_route(self):
+        # nginx sees these as /koda/ready; the portal must not see /api/v1/...
+        suffix = ";%2F..%2F..%2F..%2F..%2Fkoda%2Fready"
+        self.assertEqual(self.request("/koda/api/v1/me", headers=self.headers())[0], 200)
+        self.assertEqual(self.request("/koda/api/v1/me" + suffix, headers=self.headers())[0], 404)
+        self.assertEqual(self.request("/koda/api/v1/projects" + suffix, headers=self.headers())[0], 404)
+        self.assertEqual(self.request("/koda/api/v1/projects" + suffix, method="POST", payload={"name": "x"}, headers=self.headers())[0], 404)
+        self.assertEqual(self.request("/koda/api/v1/projects/" + "0" * 8 + suffix, method="DELETE", headers=self.headers())[0], 404)
+
     def test_finding_ai_review_uses_stored_evidence_and_preserves_scan(self):
         calls = []
         opinion = {"verdict": "needs_review", "reasoning": "근거를 확인하세요.", "impact": "배포 범위 확인",

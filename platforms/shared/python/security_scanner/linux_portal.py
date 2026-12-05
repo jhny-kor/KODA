@@ -16,7 +16,7 @@ import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import parse_qs, urlparse
+from urllib.parse import parse_qs, urlparse, urlsplit
 
 from .grype_adapter import inspect_grype
 from .sbom import safe_csv_cell
@@ -898,7 +898,11 @@ def create_portal_server(host="127.0.0.1", port=8765, language="ko", db_path=Non
             return self._json(201, {"input_id": input_id, "name": safe_name, "size": length})
 
         def do_GET(self):
-            parsed, path = urlparse(self.path), urlparse(self.path).path.rstrip("/") or "/"
+            # urlsplit, not urlparse: urlparse drops ";params" from the last
+            # segment, so the route here could differ from the one the
+            # gateway authorised.
+            parsed = urlsplit(self.path)
+            path = parsed.path.rstrip("/") or "/"
             if path.startswith(API_PREFIX + "/"):
                 if not authorize_schedule_api(dict(self.headers.items())):
                     return self._json(401, {"code": "unauthorized"})
@@ -1515,7 +1519,7 @@ def create_portal_server(host="127.0.0.1", port=8765, language="ko", db_path=Non
             return self._html(404, admin_page("찾을 수 없음", "<p>관리 화면이 없습니다.</p>", nav_permissions=nav_permissions))
 
         def do_POST(self):
-            parsed = urlparse(self.path)
+            parsed = urlsplit(self.path)
             path = parsed.path.rstrip("/")
             if path.startswith(API_PREFIX + "/"):
                 if not authorize_schedule_api(dict(self.headers.items())):
@@ -1899,7 +1903,7 @@ def create_portal_server(host="127.0.0.1", port=8765, language="ko", db_path=Non
             self._json(404, {"code": "not_found"})
 
         def do_DELETE(self):
-            path = urlparse(self.path).path.rstrip("/")
+            path = urlsplit(self.path).path.rstrip("/")
             authenticated = self._enabled(True)
             if not authenticated:
                 return
