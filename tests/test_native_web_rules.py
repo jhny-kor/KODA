@@ -132,16 +132,16 @@ actor WebAuditTransport {
             let result = try load(source)
             precondition(result.responseExpectations[0]!.schemas.isEmpty)
             precondition(result.warnings.contains { $0.contains("합성") })
-        case "inactive":
-            let transport = WebAuditTransport("ssti")
-            let result = await NativeWebAuditRules.probe(url: URL(string:"https://local.invalid/?q=normal")!, transport: transport, active: false)
-            precondition(result.observations.isEmpty)
-            let count = await transport.calls
-            precondition(count == 0)
+        case "no-query":
+            // Active mode is gated by NativeWebAuditor; a page without query parameters yields no probe target.
+            precondition(NativeWebAuditRules.queryTarget(URL(string:"https://local.invalid/")!) == nil)
+            let target = NativeWebAuditRules.queryTarget(URL(string:"https://local.invalid/?a=1&b=2&c=3&d=4")!)!
+            precondition(target.testable == [0, 1, 2] && target.source == "query")
         default:
             let transport = WebAuditTransport(selected)
-            let result = await NativeWebAuditRules.probe(url: URL(string:"https://local.invalid/?q=normal")!, transport: transport, active: true)
-            precondition(result.warnings.isEmpty)
+            let target = NativeWebAuditRules.queryTarget(URL(string:"https://local.invalid/?q=normal")!)!
+            let result = await NativeWebAuditRules.probe(target, transport: transport)
+            precondition(result.warnings.isEmpty && result.tested == 1)
             switch selected {
             case "ssti": precondition(result.observations.contains { $0.ruleID == "active.ssti" && $0.status == .vulnerable })
             case "crlf": precondition(result.observations.contains { $0.ruleID == "active.crlf" && $0.status == .vulnerable })
@@ -152,8 +152,10 @@ actor WebAuditTransport {
                 precondition(result.observations.contains { $0.ruleID == "active.reflection" && $0.status == .needsReview })
                 precondition(!result.observations.contains { $0.status == .vulnerable })
             }
+            // Bounded traffic per field: baseline, control, reflection, quote, three boolean pairs, traversal, two
+            // template probes, CRLF and redirect. A quote error skips the boolean pairs; a stable error page runs both halves.
             let count = await transport.calls
-            precondition(count == 8)
+            precondition(count == ["sql": 9, "static-error": 16][selected, default: 13])
         }
         print("PASS \(selected)")
     }
@@ -176,7 +178,7 @@ class NativeWebRulesTests(unittest.TestCase):
         cls.tmp.cleanup()
 
     def test_rules_and_api_contracts(self):
-        for case in ("passive", "api", "api-reject", "api-write", "swagger", "bounds", "api-500", "response-schema", "swagger-response", "form", "swagger-form", "unsupported-response", "inactive", "ssti", "crlf", "redirect", "sql", "static-error", "reflect"):
+        for case in ("passive", "api", "api-reject", "api-write", "swagger", "bounds", "api-500", "response-schema", "swagger-response", "form", "swagger-form", "unsupported-response", "no-query", "ssti", "crlf", "redirect", "sql", "static-error", "reflect"):
             with self.subTest(case=case):
                 result = subprocess.run([str(self.binary), case], capture_output=True, text=True, timeout=10)
                 self.assertEqual(result.returncode, 0, result.stderr)
