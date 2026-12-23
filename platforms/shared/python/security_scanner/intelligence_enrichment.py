@@ -7,9 +7,39 @@ import html
 import json
 import os
 import re
+import threading
 from datetime import date, datetime, timezone
 from pathlib import Path
 from .data_release import approved_data_read
+
+_document_lock = threading.Lock()
+_document_cache: dict[tuple, dict] = {}
+
+
+def _identity(target, at):
+    """Every file the parser reads, by stat, plus the day used for freshness."""
+    files = [target, *sorted((target.parent / "intelligence-sources").glob("*"))]
+    stats = [(str(path), path.lstat()) for path in files]
+    return (at.date(), *((name, value.st_dev, value.st_ino, value.st_size, value.st_mtime_ns, value.st_ctime_ns, value.st_mode) for name, value in stats))
+
+
+def _load_unchanged(target, at):
+    """Validate once per unchanged snapshot; one scan asks for it several times.
+
+    Callers treat the shared document as read-only.
+    """
+    from .offline_intelligence import load_intelligence
+    with _document_lock:
+        key = _identity(target, at)
+        if key not in _document_cache:
+            before = hashlib.sha256(target.read_bytes()).hexdigest()
+            document = load_intelligence(target.parent, target.name, at=at)
+            if before != hashlib.sha256(target.read_bytes()).hexdigest() or key != _identity(target, at):
+                raise ValueError("검증 도중 보강 데이터가 변경되었습니다")
+            document["snapshotSha256"] = before
+            _document_cache.clear()
+            _document_cache[key] = document
+        return _document_cache[key]
 
 
 @approved_data_read
@@ -19,16 +49,10 @@ def load_document(path=None, *, at=None):
         target = Path(path) if path and not managed_data_required() else intelligence_path()
         if target is None:
             return None, "missing", ""
-        from .offline_intelligence import MAX_FILE_BYTES, load_intelligence
+        from .offline_intelligence import MAX_FILE_BYTES
         if target.stat().st_size > MAX_FILE_BYTES:
             raise ValueError("보강 데이터 인덱스 크기 한도를 초과했습니다")
-        before = hashlib.sha256(target.read_bytes()).hexdigest()
-        document = load_intelligence(target.parent, target.name, at=at)
-        after = hashlib.sha256(target.read_bytes()).hexdigest()
-        if before != after:
-            raise ValueError("검증 도중 보강 데이터가 변경되었습니다")
-        document["snapshotSha256"] = before
-        return document, "available", ""
+        return _load_unchanged(target, at or datetime.now(timezone.utc)), "available", ""
     except (OSError, ValueError, TypeError, KeyError, OverflowError) as exc:
         return None, "invalid", str(exc)
 
@@ -94,6 +118,16 @@ def _cwe_ids(item):
         if isinstance(value, int) and not isinstance(value, bool):
             ids.add(f"CWE-{value}")
     return ids
+
+
+def _kisa_notice(row, cves):
+    """KISA's own notice and fix text for these CVEs, kept apart from scanner fixes."""
+    # A notice can cover several products and leave the CVE cell empty, so a
+    # version is only meaningful next to the product KISA printed it for.
+    fixed = [": ".join(filter(None, (product.get("product"), product["fixed"]))) for product in row.get("products", [])
+             if product.get("fixed") and (not product.get("cve") or product["cve"] in cves)]
+    return {**{key: row.get(key) for key in ("board", "boardName", "nttId", "title", "noticeDate", "url", "sourceId")},
+            "cves": sorted(cves.intersection(row.get("cves", []))), "kisaFixedIn": list(dict.fromkeys(fixed))}
 
 
 @approved_data_read
@@ -165,8 +199,12 @@ def enrich_records(items, path=None, *, at=None, document=None, components=None)
                 elif kind == "ubuntu-oval":
                     # OVAL is a logical expression, not a CVE-to-package assertion.
                     match = bool(cves.intersection(row.get("cves", [])))
+                elif kind == "kisa":
+                    match = bool(cves.intersection(row.get("cves", [])))
                 if match:
-                    entry = {"kind": kind, "record": copy.deepcopy(row), "source": source, "use": "review_evidence"}
+                    # A monthly KISA notice can list over a thousand products.
+                    record = _kisa_notice(row, cves) if kind == "kisa" else copy.deepcopy(row)
+                    entry = {"kind": kind, "record": record, "source": source, "use": "review_evidence"}
                     if kind == "ubuntu-oval":
                         from .ubuntu_oval import evaluate_definition
                         entry["evaluation"] = evaluate_definition(row, components if components is not None else [identity])
@@ -216,6 +254,10 @@ def evidence_text(item):
     parts = ["오프라인 보강 자료: " + str(intel.get("status", "missing"))]
     for entry in intel.get("evidence", []):
         row, source = entry["record"], entry["source"]
+        if entry["kind"] == "kisa":
+            fixed = ", ".join(f"{value} (KISA)" for value in row.get("kisaFixedIn", [])) or "표에 없음(공지 본문 확인)"
+            parts.append(f"KISA {row.get('boardName')} [{row.get('noticeDate')}]: {row.get('title')} (자료 {source.get('dataDate', '?')} / {source.get('status', 'unknown')})\nKISA 제안 버전: {fixed}\n공지: {row.get('url')}")
+            continue
         summary = {key: row[key] for key in ("cve", "exploitation", "automatable", "technicalImpact", "product", "cycle", "eolDate", "isEol", "latestVersion", "status", "remediation", "id", "name", "deprecated") if key in row}
         parts.append(f"{entry['kind']} [{source.get('dataDate', '?')} / {source.get('status', 'unknown')}]: " + json.dumps(summary, ensure_ascii=False)
                      + f"\n출처: {source.get('sourceUrl', '?')} · SHA-256: {source.get('sha256', '?')}")

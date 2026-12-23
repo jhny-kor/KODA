@@ -17,18 +17,21 @@ import math
 import re
 import xml.etree.ElementTree as ET
 from datetime import date, datetime, timezone
+from html.parser import HTMLParser
 from pathlib import Path
 from urllib.parse import urlsplit
 
 FORMAT = "koda-offline-intelligence-v1"
-KINDS = frozenset({"epss", "vulnrichment", "csaf", "vex", "ubuntu-oval", "lifecycle", "cpe-dictionary", "cpe-match", "cwe", "spdx", "package-metadata"})
+KINDS = frozenset({"epss", "vulnrichment", "csaf", "vex", "ubuntu-oval", "lifecycle", "cpe-dictionary", "cpe-match", "cwe", "spdx", "package-metadata", "kisa"})
 MAX_FILE_BYTES = 128 * 1024 * 1024
 MAX_TOTAL_SOURCE_BYTES = 512 * 1024 * 1024
 MAX_RECORDS = 1_000_000
 MAX_SOURCES = 4096
 CVE = re.compile(r"CVE-\d{4}-\d{4,}")
 DEFAULT_AGES = {"epss": 7, "vulnrichment": 30, "csaf": 90, "vex": 90, "ubuntu-oval": 30, "lifecycle": 30,
-                "cpe-dictionary": 365, "cpe-match": 30, "cwe": 365, "spdx": 365, "package-metadata": 30}
+                "cpe-dictionary": 365, "cpe-match": 30, "cwe": 365, "spdx": 365, "package-metadata": 30, "kisa": 30}
+# KISA boho.or.kr boards collected as advisories: board ID -> (name, menuNo).
+KISA_BOARDS = {"B0000302": ("취약점 정보", "205023"), "B0000133": ("보안공지", "205020")}
 
 
 def _day(value) -> str:
@@ -239,6 +242,128 @@ def _vex(payload):
     return records, payload.get("timestamp")
 
 
+# Kept identical to the Tracker parser: both programs re-derive the same records
+# from one approved archive.
+class _KisaBody(HTMLParser):
+    """Visible text plus table cells of one KISA notice body; scripts are ignored."""
+
+    def __init__(self):
+        super().__init__(convert_charrefs=True)
+        self.text, self.tables, self._row, self._cell, self._skip = [], [], None, None, 0
+
+    def handle_starttag(self, tag, attrs):
+        if tag in {"script", "style"}:
+            self._skip += 1
+        elif tag == "table":
+            self.tables.append([])
+        elif tag == "tr" and self.tables:
+            self._row = []
+        elif tag in {"td", "th"} and self._row is not None:
+            values = dict(attrs)
+            span = lambda name: min(max(int(values[name]), 1), 50) if str(values.get(name, "")).isdigit() else 1
+            self._cell = ([], span("rowspan"), span("colspan"))
+        if tag in {"br", "p", "div", "li", "tr", "td", "th"}:
+            self.text.append(" ")
+
+    def handle_endtag(self, tag):
+        if tag in {"script", "style"}:
+            self._skip = max(self._skip - 1, 0)
+        elif tag in {"td", "th"} and self._cell is not None and self._row is not None:
+            parts, rowspan, colspan = self._cell
+            self._row.append((" ".join("".join(parts).split()), rowspan, colspan))
+            self._cell = None
+        elif tag == "tr" and self._row is not None and self.tables:
+            self.tables[-1].append(self._row)
+            self._row = None
+
+    def handle_data(self, data):
+        if self._skip:
+            return
+        self.text.append(data)
+        if self._cell is not None:
+            self._cell[0].append(data)
+
+
+def _kisa_grid(rows):
+    """Expand rowspan/colspan so every row lists one value per column."""
+    grid, pending = [], {}
+    for row in rows:
+        values, column, cells = [], 0, iter(row)
+        while True:
+            if column in pending:
+                text, left = pending[column]
+                values.append(text)
+                if left > 1:
+                    pending[column] = (text, left - 1)
+                else:
+                    del pending[column]
+                column += 1
+                continue
+            cell = next(cells, None)
+            if cell is None:
+                break
+            text, rowspan, colspan = cell
+            for _ in range(colspan):
+                values.append(text)
+                if rowspan > 1:
+                    pending[column] = (text, rowspan - 1)
+                column += 1
+        grid.append(values)
+    return grid
+
+
+def _kisa_table(grid, columns):
+    """Rows of the first table whose header names every required column."""
+    header = grid[0] if grid else []
+    index = {name: next((i for i, cell in enumerate(header) if any(word in cell.upper() for word in words)), None) for name, words in columns.items()}
+    rows = []
+    for row in grid[1:]:
+        if row == header or not any(row):
+            continue
+        rows.append({name: row[i] if i is not None and i < len(row) else "" for name, i in index.items()})
+    return rows
+
+
+def _kisa(payload):
+    if payload.get("format") != "koda-kisa-boho-v1" or payload.get("board") not in KISA_BOARDS or not isinstance(payload.get("notices"), list):
+        raise ValueError("koda-kisa-boho-v1 board snapshot required")
+    board = payload["board"]
+    name, menu = KISA_BOARDS[board]
+    records, seen = [], set()
+    for notice in payload["notices"]:
+        identifier = str(notice["nttId"])
+        if not re.fullmatch(r"\d{1,12}", identifier) or identifier in seen:
+            raise ValueError("invalid or duplicate KISA notice ID")
+        seen.add(identifier)
+        body = _KisaBody()
+        body.feed(str(notice["bodyHtml"]))
+        body.close()
+        title = " ".join(str(notice["title"]).split())
+        text = " ".join("".join(body.text).split())
+        cves = sorted(set(CVE.findall((title + " " + text).upper())))
+        if not cves:
+            continue  # Only CVE-identified notices can be joined to findings.
+        products, scores = [], []
+        for table in body.tables:
+            grid = _kisa_grid(table)
+            header = " ".join(grid[0]).upper() if grid else ""
+            if "CVSS" in header:
+                for row in _kisa_table(grid, {"cve": ("CVE",), "cvss": ("CVSS",), "severity": ("심각도",), "cwe": ("CWE",)}):
+                    found = CVE.findall(row["cve"].upper())
+                    scores.append({**row, "cve": found[0] if found else ""})
+            elif "제품" in header or "해결" in header:
+                # Older notices list products without a fix column; "fixed" stays empty.
+                for row in _kisa_table(grid, {"cve": ("취약점", "CVE"), "product": ("제품",), "affected": ("영향",), "fixed": ("해결",)}):
+                    found = CVE.findall(row["cve"].upper())
+                    products.append({**row, "cve": found[0] if found else ""})
+        references = list(dict.fromkeys(re.findall(r"https?://[^\s<>\"'\]\[]+", text)))[:50]
+        records.append({"board": board, "boardName": name, "nttId": identifier, "title": title, "noticeDate": _day(notice["noticeDate"]),
+                        "url": f"https://www.boho.or.kr/kr/bbs/view.do?bbsId={board}&menuNo={menu}&nttId={identifier}",
+                        "cves": cves, "scores": scores, "products": products, "references": references,
+                        "bodySha256": hashlib.sha256(str(notice["bodyHtml"]).encode()).hexdigest()})
+    return records, None
+
+
 def _lifecycle(payload):
     result = payload.get("result")
     if not str(payload.get("schema_version", "")).startswith("1.") or not isinstance(result, dict) or not isinstance(result.get("releases"), list):
@@ -362,6 +487,7 @@ def _normalize_source(kind: str, raw: bytes, source: dict) -> dict:
     elif kind == "vex": records, publisher_date = _vex(payload)
     elif kind == "lifecycle": records, publisher_date = _lifecycle(payload)
     elif kind == "ubuntu-oval": records, publisher_date = _oval(raw)
+    elif kind == "kisa": records, publisher_date = _kisa(payload)
     else: records, publisher_date = _references(kind, raw, payload)
     if not records or len(records) > MAX_RECORDS:
         raise ValueError("empty or oversized dataset")
@@ -375,7 +501,8 @@ def _normalize_source(kind: str, raw: bytes, source: dict) -> dict:
                 "vex": "CycloneDX-" + str(envelope.get("specVersion", "unknown")) if envelope.get("bomFormat") == "CycloneDX" else "OpenVEX-0.2",
                 "ubuntu-oval": "OVAL5-dpkginfo-subset", "lifecycle": "endoflife-v" + str(envelope.get("schema_version", "unknown")),
                 "cpe-dictionary": "NVD-CPE-2.0" if payload is not None else "CPE-Dictionary-2.3", "cpe-match": "NVD-CPEMatch-2.0",
-                "cwe": "CWE-Catalog-XML", "spdx": "SPDX-LicenseList-" + str(envelope.get("licenseListVersion", "unknown")), "package-metadata": "koda-package-metadata-v1"}
+                "cwe": "CWE-Catalog-XML", "spdx": "SPDX-LicenseList-" + str(envelope.get("licenseListVersion", "unknown")), "package-metadata": "koda-package-metadata-v1",
+                "kisa": "KISA-boho-v1"}
     source.update(dataDate=publisher_day or _day(supplied_day), dateBasis="publisher" if publisher_day else "operator", schemaVersion=versions[kind],
                   sha256=hashlib.sha256(original).hexdigest(), sizeBytes=len(original), recordCount=len(records))
     if kind == "epss":
@@ -436,6 +563,14 @@ def _validate_record(kind, row):
     elif kind == "ubuntu-oval":
         if not isinstance(row.get("cves"), list) or not isinstance(row.get("criteria"), dict) or not isinstance(row.get("tests"), dict) or type(row.get("supported")) is not bool:
             raise ValueError("invalid OVAL definition")
+    elif kind == "kisa":
+        if row.get("board") not in KISA_BOARDS or not re.fullmatch(r"\d{1,12}", str(row.get("nttId", ""))) or not str(row.get("url", "")).startswith("https://www.boho.or.kr/"):
+            raise ValueError("invalid KISA notice identity")
+        if not isinstance(row.get("cves"), list) or not row["cves"] or not all(isinstance(cve, str) and CVE.fullmatch(cve) for cve in row["cves"]):
+            raise ValueError("KISA notice requires CVE identifiers")
+        if not isinstance(row.get("products"), list) or not isinstance(row.get("scores"), list):
+            raise ValueError("invalid KISA notice tables")
+        _day(row.get("noticeDate"))
 
 
 def validate_document(document: dict, root: Path | None = None, *, at=None) -> dict:

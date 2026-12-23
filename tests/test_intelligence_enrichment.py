@@ -102,6 +102,22 @@ class EnrichmentTests(unittest.TestCase):
         result = enrich_records([{'id': CVE}], document=document('ubuntu-oval', [{'id': 'oval:1', 'cves': [CVE]}]), at=AT)[0]
         self.assertEqual(result['offline_intelligence']['evidence'][0]['assessment'], 'unknown')
 
+    def test_kisa_notice_shows_its_own_fix_without_replacing_the_scanner_fix(self):
+        notice = {'board': 'B0000133', 'boardName': '보안공지', 'nttId': '66322', 'title': 'Apache Log4j 보안 업데이트 권고', 'noticeDate': '2021-12-11',
+                  'url': 'https://www.boho.or.kr/kr/bbs/view.do?bbsId=B0000133&menuNo=205020&nttId=66322', 'cves': [CVE, 'CVE-2021-45046'],
+                  'products': [{'cve': CVE, 'product': 'Log4j', 'fixed': '2.15.0 이상'}, {'cve': '', 'product': 'Log4j Tools', 'fixed': '2.15.0 이상'},
+                               {'cve': 'CVE-2021-45046', 'product': 'Log4j', 'fixed': '2.16.0'}]}
+        doc = document('kisa', [notice])
+        found, other = enrich_records([{'id': CVE, 'severity': 'low', 'fixed_versions': ['2.17.1']}, {'id': 'CVE-2020-0001'}], document=doc, at=AT)
+        record = found['offline_intelligence']['evidence'][0]['record']
+        self.assertEqual(record['kisaFixedIn'], ['Log4j: 2.15.0 이상', 'Log4j Tools: 2.15.0 이상'])
+        self.assertEqual(record['cves'], [CVE])
+        self.assertNotIn('products', record)
+        self.assertEqual((found['severity'], found['fixed_versions']), ('low', ['2.17.1']))
+        self.assertIn('Log4j Tools: 2.15.0 이상 (KISA)', evidence_html(found))
+        self.assertIn('자료 2026-10-19 / fresh', evidence_html(found))
+        self.assertEqual(other['offline_intelligence']['evidence'], [])
+
     def test_html_escapes_untrusted_source_content(self):
         result = enrich_records([{'licenses': ['MIT']}], document=document('spdx', [{'id': 'MIT', 'name': '<script>alert(1)</script>'}]), at=AT)[0]
         output = evidence_html(result)

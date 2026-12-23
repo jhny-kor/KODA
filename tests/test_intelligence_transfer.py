@@ -52,6 +52,26 @@ class TransferTests(unittest.TestCase):
             self.assertTrue(result[0]['offline_intelligence']['snapshotSha256'])
             self.assertEqual(result[0]['severity'], 'medium')
 
+    def test_kisa_archive_loads_once_and_is_revalidated_when_a_file_changes(self):
+        body = '<table><tr><th>취약점</th><th>제품</th><th>영향받는 버전</th><th>해결 버전</th></tr><tr><td>' + CVE + '</td><td>제품</td><td>1.0</td><td>1.1 이상</td></tr></table>'
+        raw = json.dumps({'format': 'koda-kisa-boho-v1', 'board': 'B0000133', 'notices': [{'nttId': '1', 'noticeDate': '2026-10-01', 'title': '권고', 'bodyHtml': body}]}).encode()
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / 'intelligence-sources').mkdir()
+            name = f'intelligence-sources/{hashlib.sha256(raw).hexdigest()}.json'
+            (root / name).write_bytes(raw)
+            source = {'id': 'kisa-B0000133', 'sourceUrl': 'https://www.boho.or.kr/kr/bbs/list.do', 'dataDate': '2026-10-19', 'fetchedAt': AT.isoformat(), 'sourceFile': name}
+            path = root / 'intelligence.json'
+            path.write_text(json.dumps({'format': parser.FORMAT, 'createdAt': AT.isoformat(), 'datasets': {'kisa': parser.normalize_source('kisa', raw, source)}}))
+            with patch.object(parser, 'load_intelligence', wraps=parser.load_intelligence) as load:
+                doc, state, error = load_document(path, at=AT)
+                self.assertEqual((state, error), ('available', ''))
+                self.assertEqual(doc['datasets']['kisa']['records'][0]['products'][0]['fixed'], '1.1 이상')
+                load_document(path, at=AT)
+                self.assertEqual(load.call_count, 1)
+                (root / name).write_bytes(raw.replace(b'1.0', b'9.9'))
+                self.assertEqual(load_document(path, at=AT)[1], 'invalid')
+
     def test_stager_validates_before_replacing_existing_assets(self):
         spec = importlib.util.spec_from_file_location('stage_intelligence', Path(__file__).parents[1] / 'scripts/stage-offline-intelligence.py')
         module = importlib.util.module_from_spec(spec)
